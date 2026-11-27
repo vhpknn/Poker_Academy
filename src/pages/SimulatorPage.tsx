@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Flame,
@@ -9,6 +9,7 @@ import {
   BookOpen,
   Shield,
   Users,
+  Save,
 } from 'lucide-react';
 import type { Card, GameVariant } from '../types/poker';
 import {
@@ -29,6 +30,10 @@ import { LiveActionFeed } from '../components/coach/LiveActionFeed';
 import { HoverTooltip } from '../components/common/HoverTooltip';
 import { useRosterStore, type RosterBot } from '../store/useRosterStore';
 import { PlayerRosterModal } from '../components/common/PlayerRosterModal';
+import { useUserJournalStore } from '../store/useUserJournalStore';
+import { useSaveSlotStore, type TableSaveSlot } from '../store/useSaveSlotStore';
+import { SaveSlotsModal } from '../components/common/SaveSlotsModal';
+import { RoguelikeTowerBar } from '../components/coach/RoguelikeTowerBar';
 import { RangeChart13x13 } from '../components/pro-tools/RangeChart13x13';
 import { RoguelikePerkModal, type PerkChoiceItem } from '../components/pro-tools/RoguelikePerkModal';
 import { HandReplayerModal } from '../components/pro-tools/HandReplayerModal';
@@ -57,9 +62,19 @@ export const SimulatorPage: React.FC = () => {
   const [replayerOpen, setReplayerOpen] = useState<boolean>(false);
   const [leakModalOpen, setLeakModalOpen] = useState<boolean>(false);
   const [showSideRange, setShowSideRange] = useState<boolean>(false);
-  const [subNoticeTH, setSubNoticeTH] = useState<string | null>(null);
+  const [towerGuideOpen, setTowerGuideOpen] = useState<boolean>(false);
+  const [lastRecordedHandId, setLastRecordedHandId] = useState<string | null>(null);
+  const [quickNoteText, setQuickNoteText] = useState<string>('');
+  const handStartStackRef = useRef<number | null>(null);
+  const recordedSigRef = useRef<string>('');
+
+  const hasRestoredRef = useRef<boolean>(false);
+  const lastLoadedUserRef = useRef<string | null | undefined>(undefined);
 
   const { heroProfile, rostersByLevel, openRosterModal, drawRandomBots } = useRosterStore();
+  const { currentUser, recordHand, updateHandNote, openModal: openJournalModal } =
+    useUserJournalStore();
+  const { openSaveModal, saveAutoSlot, getAutoSlot } = useSaveSlotStore();
   const rawPlayers = Array.isArray(game.players) ? (game.players as Record<string, unknown>[]) : [];
 
   const variant = ((game.variant as GameVariant | undefined) ?? selectedVariant) as GameVariant;
@@ -124,7 +139,12 @@ export const SimulatorPage: React.FC = () => {
       }))
     : [];
 
-  const levelPool = rostersByLevel[selectedBotLevel] ?? [];
+  const earlyIsRoguelike = Boolean(game.isRoguelike ?? game.roguelikeMode);
+  const earlyRunStage = Number(game.runStage ?? game.towerStage ?? 1);
+  const activePoolLevel = earlyIsRoguelike
+    ? Math.max(1, Math.min(10, earlyRunStage))
+    : selectedBotLevel;
+  const levelPool = rostersByLevel[activePoolLevel] ?? [];
   const players: SeatDisplayData[] = rawPlayers.map((p: Record<string, unknown>, idx: number) => {
     const isHeroSeat = Boolean(p.isHero ?? idx === 0);
     const rawName = String(p.name ?? (isHeroSeat ? heroProfile.name : `Bot ${idx}`));
@@ -225,7 +245,6 @@ export const SimulatorPage: React.FC = () => {
     setSelectedVariant(nextVariant);
     setSelectedBotLevel(nextLvl);
     setSeatCount(nextSeats);
-    setSubNoticeTH(null);
 
     if (typeof game.initTable === 'function') {
       (game.initTable as (cfg: Record<string, unknown>) => void)({
@@ -307,12 +326,139 @@ export const SimulatorPage: React.FC = () => {
     }
   };
 
+  const syncRoguelikeRoster = (stageOverride?: number) => {
+    const storeApi = useGameStore as unknown as {
+      getState?: () => Record<string, unknown>;
+      setState?: (patch: Record<string, unknown>) => void;
+    };
+    if (!storeApi.getState || !storeApi.setState) return;
+
+    const st = storeApi.getState();
+    const pList = Array.isArray(st.players)
+      ? (st.players as Array<Record<string, unknown>>)
+      : [];
+    if (pList.length === 0) return;
+
+    const stageLv = Math.max(1, Math.min(10, Number(stageOverride ?? runStage ?? 1)));
+    const currHero = useRosterStore.getState().heroProfile;
+
+    const needsUpdate = pList.some((p: Record<string, unknown>, idx: number) => {
+      const isHeroP = Boolean(p.isHero ?? idx === 0);
+      if (isHeroP) return p.name !== currHero.name || p.emoji !== currHero.emoji;
+      return Number(p.rosterLevel ?? 0) !== stageLv;
+    });
+
+    if (!needsUpdate) return;
+
+    const botTotal = pList.filter(
+      (p: Record<string, unknown>, idx: number) => !Boolean(p.isHero ?? idx === 0)
+    ).length;
+    const drawn = drawRandomBots(stageLv, Math.max(1, botTotal));
+    let cursor = 0;
+
+    const updatedPlayers = pList.map((p: Record<string, unknown>, idx: number) => {
+      const isHeroP = Boolean(p.isHero ?? idx === 0);
+      if (isHeroP) {
+        return {
+          ...p,
+          name: currHero.name,
+          emoji: currHero.emoji,
+        };
+      }
+      const rb = drawn[cursor % Math.max(1, drawn.length)];
+      cursor += 1;
+      if (!rb) return p;
+      return {
+        ...p,
+        rosterId: rb.id,
+        rosterLevel: stageLv,
+        name: rb.name,
+        emoji: rb.emoji,
+        persona: rb.persona,
+        level: stageLv,
+      };
+    });
+
+    storeApi.setState({ players: updatedPlayers });
+  };
+
   useEffect(() => {
-    if (rawPlayers.length === 0) {
-      handleApplyTableConfig('cash', 3, 6);
+    if (isRoguelike && rawPlayers.length > 0) {
+      syncRoguelikeRoster(runStage);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawPlayers.length]);
+  }, [isRoguelike, runStage, rawPlayers, heroProfile.name, heroProfile.emoji]);
+
+  const handleLoadSavedSlot = (slot: TableSaveSlot) => {
+    setSelectedVariant(slot.variant);
+    setSelectedBotLevel(slot.botLevel);
+    setSeatCount(slot.seatCount);
+
+    const storeApi = useGameStore as unknown as {
+      setState?: (patch: Record<string, unknown>) => void;
+    };
+    if (typeof storeApi.setState === 'function') {
+      storeApi.setState(slot.gameSnapshot);
+    }
+
+    const snapPlayers = Array.isArray(slot.gameSnapshot.players)
+      ? (slot.gameSnapshot.players as Array<Record<string, unknown>>)
+      : [];
+    const snapHero = snapPlayers.find((p, i) => Boolean(p.isHero ?? i === 0)) ?? snapPlayers[0];
+    handStartStackRef.current = Number(snapHero?.stack ?? bigBlind * 100);
+  };
+
+  useEffect(() => {
+    if (!hasRestoredRef.current || lastLoadedUserRef.current !== currentUser) {
+      hasRestoredRef.current = true;
+      lastLoadedUserRef.current = currentUser;
+
+      const autoSaved = getAutoSlot(currentUser);
+      const savedPlayers = Array.isArray(autoSaved?.gameSnapshot?.players)
+        ? (autoSaved.gameSnapshot.players as unknown[])
+        : [];
+
+      if (autoSaved && savedPlayers.length > 0) {
+        handleLoadSavedSlot(autoSaved);
+        return;
+      }
+
+      if (rawPlayers.length === 0) {
+        handleApplyTableConfig('cash', 3, 6);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!hasRestoredRef.current || rawPlayers.length === 0) return;
+    const storeApi = useGameStore as unknown as {
+      getState?: () => Record<string, unknown>;
+    };
+    if (typeof storeApi.getState === 'function') {
+      saveAutoSlot(currentUser, {
+        variant: selectedVariant,
+        botLevel: selectedBotLevel,
+        seatCount: rawPlayers.length || seatCount,
+        isRoguelike,
+        runStage,
+        rawGameState: storeApi.getState(),
+      });
+    }
+  }, [
+    rawPlayers,
+    street,
+    pot,
+    isRoguelike,
+    runStage,
+    game.activeRelics,
+    game.relics,
+    selectedVariant,
+    selectedBotLevel,
+    seatCount,
+    currentUser,
+    saveAutoSlot,
+  ]);
 
   const handleHeroAction = (act: PlayerActionKind, raiseTo?: number) => {
     const storeApi = useGameStore as unknown as {
@@ -407,6 +553,65 @@ export const SimulatorPage: React.FC = () => {
       ? game.statusBannerTH
       : undefined;
 
+  const heroHoleCodesStr = (hero?.holeCards ?? []).map(toCardCodeStr).join('-');
+  const currentRecordSig = `${dealerSeat}::${heroHoleCodesStr}`;
+
+  useEffect(() => {
+    if (isIdle) {
+      handStartStackRef.current = heroStack;
+      return;
+    }
+    if (!isHandOver && heroHoleCodesStr.length > 0 && recordedSigRef.current !== currentRecordSig) {
+      if (handStartStackRef.current === null) {
+        handStartStackRef.current = heroStack + heroStreetBet;
+      }
+    }
+    if (isHandOver && !isIdle && heroHoleCodesStr.length > 0 && recordedSigRef.current !== currentRecordSig) {
+      recordedSigRef.current = currentRecordSig;
+      const startChips = handStartStackRef.current ?? bigBlind * 100;
+      const netChips = heroStack - startChips;
+      const netBB = Number((netChips / Math.max(1, bigBlind)).toFixed(2));
+      const outcome: 'win' | 'loss' | 'even' =
+        netChips > 0 ? 'win' : netChips < 0 ? 'loss' : 'even';
+
+      const newHandId = recordHand({
+        mode: isRoguelike ? 'roguelike' : variant,
+        botLevel: isRoguelike ? runStage : selectedBotLevel,
+        seatCount: players.length,
+        position: hero?.positionLabel ?? 'BTN',
+        heroCards: (hero?.holeCards ?? []).map(toCardCodeStr),
+        boardCards: boardCards.map(toCardCodeStr),
+        outcome,
+        netChips,
+        netBB,
+        summaryTH: effectiveBannerTH ?? 'จบมือ',
+        note: '',
+      });
+
+      setLastRecordedHandId(newHandId);
+      setQuickNoteText('');
+      handStartStackRef.current = heroStack;
+    }
+  }, [
+    isIdle,
+    isHandOver,
+    heroHoleCodesStr,
+    currentRecordSig,
+    heroStack,
+    heroStreetBet,
+    bigBlind,
+    isRoguelike,
+    variant,
+    runStage,
+    selectedBotLevel,
+    players.length,
+    hero?.positionLabel,
+    hero?.holeCards,
+    boardCards,
+    effectiveBannerTH,
+    recordHand,
+  ]);
+
   const choreo = useTableChoreographer({
     players,
     boardCards,
@@ -447,58 +652,81 @@ export const SimulatorPage: React.FC = () => {
     <div className="max-w-[1600px] mx-auto lg:h-full px-2.5 py-2 flex flex-col gap-2 text-slate-900 dark:text-slate-100">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
-          <HoverTooltip termKey="VARIANT_SELECT">
-            <select
-              value={selectedVariant}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                handleApplyTableConfig(e.target.value as GameVariant, selectedBotLevel, seatCount)
-              }
-              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
-            >
-              <option value="cash">💵 Cash Game</option>
-              <option value="tournament">🏆 Tournament (Sit & Go)</option>
-              <option value="short_deck">⚡ Short Deck (6+)</option>
-            </select>
-          </HoverTooltip>
+          {isRoguelike ? (
+            <RoguelikeTowerBar
+              runStage={runStage}
+              bigBlind={bigBlind}
+              heroStack={heroStack}
+              isHandOver={isHandOver}
+              isIdle={isIdle}
+              guideOpenExternal={towerGuideOpen}
+              onCloseExternalGuide={() => setTowerGuideOpen(false)}
+              onExitRoguelike={() => {
+                const storeApi = useGameStore as unknown as {
+                  setState?: (patch: Record<string, unknown>) => void;
+                };
+                if (storeApi.setState) {
+                  storeApi.setState({ isRoguelike: false, roguelikeMode: false });
+                }
+                handleApplyTableConfig(selectedVariant, selectedBotLevel, seatCount);
+              }}
+            />
+          ) : (
+            <>
+              <HoverTooltip termKey="VARIANT_SELECT">
+                <select
+                  value={selectedVariant}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                    handleApplyTableConfig(e.target.value as GameVariant, selectedBotLevel, seatCount)
+                  }
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
+                >
+                  <option value="cash">💵 Cash Game</option>
+                  <option value="tournament">🏆 Tournament (Sit & Go)</option>
+                  <option value="short_deck">⚡ Short Deck (6+)</option>
+                </select>
+              </HoverTooltip>
 
-          <HoverTooltip termKey="BOT_LV_SELECT">
-            <select
-              value={selectedBotLevel}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                handleApplyTableConfig(selectedVariant, Number(e.target.value), seatCount)
-              }
-              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((lv: number) => (
-                <option key={lv} value={lv}>
-                  🤖 บอท Lv.{lv}{' '}
-                  {lv <= 2
-                    ? '(Rookie)'
-                    : lv <= 4
-                    ? '(Amateur)'
-                    : lv <= 6
-                    ? '(Regular)'
-                    : lv <= 8
-                    ? '(Shark)'
-                    : '(GTO Boss)'}
-                </option>
-              ))}
-            </select>
-          </HoverTooltip>
+              <HoverTooltip termKey="BOT_LV_SELECT">
+                <select
+                  value={selectedBotLevel}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                    handleApplyTableConfig(selectedVariant, Number(e.target.value), seatCount)
+                  }
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((lv: number) => (
+                    <option key={lv} value={lv}>
+                      🤖 บอท Lv.{lv}{' '}
+                      {lv <= 2
+                        ? '(Rookie)'
+                        : lv <= 4
+                        ? '(Amateur)'
+                        : lv <= 6
+                        ? '(Regular)'
+                        : lv <= 8
+                        ? '(Shark)'
+                        : '(GTO Boss)'}
+                    </option>
+                  ))}
+                </select>
+              </HoverTooltip>
 
-          <HoverTooltip termKey="SEAT_COUNT_SELECT">
-            <select
-              value={seatCount}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                handleApplyTableConfig(selectedVariant, selectedBotLevel, Number(e.target.value))
-              }
-              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
-            >
-              <option value={2}>Heads-Up (2 คน)</option>
-              <option value={4}>4-Max (4 คน)</option>
-              <option value={6}>6-Max (6 คน)</option>
-            </select>
-          </HoverTooltip>
+              <HoverTooltip termKey="SEAT_COUNT_SELECT">
+                <select
+                  value={seatCount}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                    handleApplyTableConfig(selectedVariant, selectedBotLevel, Number(e.target.value))
+                  }
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer"
+                >
+                  <option value={2}>Heads-Up (2 คน)</option>
+                  <option value={4}>4-Max (4 คน)</option>
+                  <option value={6}>6-Max (6 คน)</option>
+                </select>
+              </HoverTooltip>
+            </>
+          )}
 
           <HoverTooltip
             title="จัดการโปรไฟล์คุณ & รายชื่อผู้เล่น Lv.1–10"
@@ -512,6 +740,19 @@ export const SimulatorPage: React.FC = () => {
               <Users className="w-3.5 h-3.5" /> แก๊งผู้เล่น
             </button>
           </HoverTooltip>
+
+          <HoverTooltip
+            title="เซฟ / โหลดวงไพ่ของคุณ (มีระบบ Auto-Save ในตัว)"
+            desc="บันทึกโต๊ะโปรดไว้หลายๆ แบบ เช่น Lv.1 ดวลกับบอล หรือ Lv.3 เล่น 6 คน กดโหลดสลับวงเล่นต่อพร้อมเก็บสถิติต่อเนื่องได้ทันที"
+          >
+            <button
+              type="button"
+              onClick={openSaveModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 hover:text-slate-950 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-extrabold transition"
+            >
+              <Save className="w-3.5 h-3.5" /> เซฟ / โหลด
+            </button>
+          </HoverTooltip>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -519,8 +760,13 @@ export const SimulatorPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                if (isRoguelike) {
+                  setTowerGuideOpen(true);
+                  return;
+                }
                 if (typeof game.startPokerRun === 'function') {
                   (game.startPokerRun as () => void)();
+                  syncRoguelikeRoster(1);
                 }
               }}
               className={[
@@ -624,12 +870,6 @@ export const SimulatorPage: React.FC = () => {
             revealedSeats={choreo.revealedSeats}
           />
 
-          {subNoticeTH && (
-            <div className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-extrabold text-center">
-              {subNoticeTH}
-            </div>
-          )}
-
           {needsDeal ? (
             <div className="shrink-0 flex flex-wrap items-center justify-center gap-3 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow">
               <button
@@ -648,7 +888,6 @@ export const SimulatorPage: React.FC = () => {
                     const seatedIds = pList
                       .map((x) => String(x.rosterId ?? ''))
                       .filter(Boolean);
-                    const subLogs: string[] = [];
 
                     const refreshedPlayers = pList.map((p, idx) => {
                       const isHeroP = Boolean(p.isHero ?? idx === 0);
@@ -659,9 +898,6 @@ export const SimulatorPage: React.FC = () => {
                         const [subBot] = drawRandomBots(selectedBotLevel, 1, seatedIds);
                         if (subBot) {
                           seatedIds.push(subBot.id);
-                          subLogs.push(
-                            `🔄 ${String(p.emoji ?? '')} ${String(p.name)} ชิปหมดตกรอบ — ${subBot.emoji} ${subBot.name} (Lv.${selectedBotLevel}) เข้ามานั่งแทนพร้อม 100 BB!`
-                          );
                           return {
                             ...p,
                             rosterId: subBot.id,
@@ -683,9 +919,6 @@ export const SimulatorPage: React.FC = () => {
                     });
 
                     storeApi.setState({ players: refreshedPlayers });
-                    setSubNoticeTH(subLogs.length > 0 ? subLogs.join(' • ') : null);
-                  } else {
-                    setSubNoticeTH(null);
                   }
 
                   const dealFn =
@@ -703,13 +936,37 @@ export const SimulatorPage: React.FC = () => {
                 {isIdle ? 'แจกไพ่เริ่มเกม (Deal New Hand)' : 'แจกไพ่ตาถัดไป (Deal Next Hand)'}
               </button>
 
-              {heroStack < bigBlind * 5 && (
+              {!isIdle && lastRecordedHandId && (
+                <div className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-md">
+                  <input
+                    type="text"
+                    value={quickNoteText}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const val = e.target.value;
+                      setQuickNoteText(val);
+                      updateHandNote(lastRecordedHandId, val);
+                    }}
+                    placeholder="📝 จดโน้ตเทคนิคตานี้ไว้ทบทวน..."
+                    className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => openJournalModal('stats')}
+                    className="px-3 py-2 rounded-xl bg-indigo-600/15 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 text-xs font-extrabold shrink-0 transition"
+                  >
+                    📊 ดูสถิติ
+                  </button>
+                </div>
+              )}
+
+              {!isRoguelike && heroStack < bigBlind * 5 && (
                 <button
                   type="button"
                   onClick={() => {
                     const rebuyFn = game.rebuyHeroCash ?? game.rebuyHero ?? game.rebuy;
                     if (typeof rebuyFn === 'function') {
                       (rebuyFn as () => void)();
+                      handStartStackRef.current = bigBlind * 100;
                     }
                   }}
                   className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm inline-flex items-center gap-1.5"
@@ -809,6 +1066,21 @@ export const SimulatorPage: React.FC = () => {
         onApplyToTable={(lv: number) =>
           handleApplyTableConfig(selectedVariant, lv, seatCount)
         }
+      />
+
+      <SaveSlotsModal
+        currentVariant={selectedVariant}
+        currentBotLevel={selectedBotLevel}
+        currentSeatCount={players.length || seatCount}
+        isRoguelike={isRoguelike}
+        runStage={runStage}
+        getCurrentGameState={() => {
+          const storeApi = useGameStore as unknown as {
+            getState?: () => Record<string, unknown>;
+          };
+          return storeApi.getState ? storeApi.getState() : game;
+        }}
+        onLoadSlot={handleLoadSavedSlot}
       />
     </div>
   );

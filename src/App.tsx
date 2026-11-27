@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Gamepad2, GraduationCap, Crosshair, SlidersHorizontal, Sun, Moon, HelpCircle } from 'lucide-react';
+import { Gamepad2, GraduationCap, Crosshair, SlidersHorizontal, Sun, Moon, HelpCircle, UserCheck } from 'lucide-react';
 import { useSettingsStore } from './store/useSettingsStore';
+import { useUserJournalStore } from './store/useUserJournalStore';
 import { SimulatorPage } from './pages/SimulatorPage';
 import { AcademyPage } from './pages/AcademyPage';
 import { AnalyzerPage } from './pages/AnalyzerPage';
 import { QuickSettingsDrawer } from './components/common/QuickSettingsDrawer';
 import { ModeHelpModal } from './components/common/ModeHelpModal';
+import { AuthJournalModal } from './components/common/AuthJournalModal';
 
 type MainRoute = 'simulator' | 'academy' | 'analyzer';
 
@@ -17,6 +19,7 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<MainRoute>('simulator');
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const { currentUser, openModal: openJournalModal } = useUserJournalStore();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -82,6 +85,15 @@ export const App: React.FC = () => {
           </nav>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openJournalModal(currentUser ? 'stats' : 'auth')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold transition"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>{currentUser ? `${currentUser} • สถิติ` : 'เข้าสู่ระบบ / สถิติ'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
@@ -154,6 +166,7 @@ export const App: React.FC = () => {
 
       <QuickSettingsDrawer isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <ModeHelpModal isOpen={helpOpen} initialMode={route} onClose={() => setHelpOpen(false)} />
+      <AuthJournalModal />
     </div>
   );
 };

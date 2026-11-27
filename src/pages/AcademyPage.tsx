@@ -1,9 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { BookOpen, Swords, Grid, Brain, Timer, Trophy, RefreshCw } from 'lucide-react';
-import type { Card } from '../types/poker';
-import * as deckMod from '../core/deck';
-import * as evalMod from '../core/evaluator';
-import { CardView } from '../components/common/CardView';
+import React, { useState } from 'react';
+import { BookOpen, Swords, Grid, Brain } from 'lucide-react';
+import { WhoWinsDrill } from '../components/coach/WhoWinsDrill';
 import { RangeChart13x13 } from '../components/pro-tools/RangeChart13x13';
 import { DynamicQuizPanel } from '../components/pro-tools/DynamicQuizPanel';
 import { HandRankCheatSheet } from '../components/coach/HandRankCheatSheet';
@@ -75,82 +72,9 @@ const LESSONS: LessonCardItem[] = [
   },
 ];
 
-interface WhoWinsRound {
-  board: Card[];
-  handA: Card[];
-  handB: Card[];
-  winner: 'A' | 'B' | 'tie';
-  nameA: string;
-  nameB: string;
-}
-
-function generateWhoWinsRound(): WhoWinsRound {
-  const createFn = (deckMod as unknown as { createDeck?: (v?: string) => Card[] }).createDeck;
-  const shuffleFn = (deckMod as unknown as { shuffleDeck?: (d: Card[]) => Card[] }).shuffleDeck;
-  const evalFn = (
-    evalMod as unknown as {
-      evaluateHand?: (cards: Card[], v?: string) => { score?: number; rankValue?: number; nameTH?: string; nameEN?: string };
-    }
-  ).evaluateHand;
-
-  const baseDeck = createFn ? createFn('cash') : [];
-  const shuffled = shuffleFn ? shuffleFn(baseDeck) : baseDeck;
-
-  const handA = shuffled.slice(0, 2);
-  const handB = shuffled.slice(2, 4);
-  const board = shuffled.slice(4, 9);
-
-  const resA = evalFn ? evalFn([...handA, ...board], 'cash') : { score: 1, nameTH: 'มือ A' };
-  const resB = evalFn ? evalFn([...handB, ...board], 'cash') : { score: 0, nameTH: 'มือ B' };
-
-  const scoreA = Number(resA.score ?? resA.rankValue ?? 0);
-  const scoreB = Number(resB.score ?? resB.rankValue ?? 0);
-
-  return {
-    board,
-    handA,
-    handB,
-    winner: scoreA > scoreB ? 'A' : scoreB > scoreA ? 'B' : 'tie',
-    nameA: String(resA.nameTH ?? resA.nameEN ?? 'ไพ่ชุด A'),
-    nameB: String(resB.nameTH ?? resB.nameEN ?? 'ไพ่ชุด B'),
-  };
-}
-
 export const AcademyPage: React.FC = () => {
   const [tab, setTab] = useState<AcademyTab>('lessons');
   const [cheatOpen, setCheatOpen] = useState<boolean>(false);
-
-  const [round, setRound] = useState<WhoWinsRound>(() => generateWhoWinsRound());
-  const [timeLeft, setTimeLeft] = useState<number>(10);
-  const [userGuess, setUserGuess] = useState<'A' | 'B' | 'tie' | null>(null);
-  const [streak, setStreak] = useState<number>(0);
-
-  const startNextMiniGame = useCallback(() => {
-    setRound(generateWhoWinsRound());
-    setUserGuess(null);
-    setTimeLeft(10);
-  }, []);
-
-  useEffect(() => {
-    if (tab !== 'who_wins' || userGuess !== null) return;
-    if (timeLeft <= 0) {
-      setUserGuess('tie');
-      setStreak(0);
-      return;
-    }
-    const timer = window.setTimeout(() => setTimeLeft((t: number) => t - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [tab, timeLeft, userGuess]);
-
-  const handleGuess = (pick: 'A' | 'B' | 'tie') => {
-    if (userGuess !== null) return;
-    setUserGuess(pick);
-    if (pick === round.winner) {
-      setStreak((s: number) => s + 1);
-    } else {
-      setStreak(0);
-    }
-  };
 
   return (
     <div className="max-w-6xl mx-auto p-3 sm:p-5 space-y-4 text-slate-900 dark:text-slate-100">
@@ -233,101 +157,7 @@ export const AcademyPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'who_wins' && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-sm space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-extrabold text-xs">
-                <Trophy className="w-3.5 h-3.5" /> ชนะต่อเนื่อง: {streak}
-              </span>
-              <span
-                className={[
-                  'inline-flex items-center gap-1 px-3 py-1 rounded-full font-extrabold text-xs',
-                  timeLeft <= 3
-                    ? 'bg-rose-500/20 text-rose-500 animate-pulse'
-                    : 'bg-indigo-500/15 text-indigo-500',
-                ].join(' ')}
-              >
-                <Timer className="w-3.5 h-3.5" /> เวลาเหลือ: {timeLeft} วินาที
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={startNextMiniGame}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> แจกข้อถัดไป
-            </button>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-emerald-950 text-white text-center space-y-2">
-            <div className="text-xs font-bold text-emerald-300 uppercase">ไพ่กองกลาง (Community Board)</div>
-            <div className="flex items-center justify-center gap-2">
-              {round.board.map((c: Card, i: number) => (
-                <CardView key={i} card={c} size="md" />
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(['A', 'B'] as const).map((side) => {
-              const cards = side === 'A' ? round.handA : round.handB;
-              const handName = side === 'A' ? round.nameA : round.nameB;
-              const isWinner = round.winner === side;
-
-              return (
-                <button
-                  key={side}
-                  type="button"
-                  onClick={() => handleGuess(side)}
-                  className={[
-                    'p-4 rounded-2xl border-2 transition flex flex-col items-center gap-2',
-                    userGuess !== null && isWinner
-                      ? 'border-emerald-500 bg-emerald-500/10'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-indigo-500',
-                  ].join(' ')}
-                >
-                  <div className="font-extrabold text-sm">ผู้เล่นฝั่ง {side}</div>
-                  <div className="flex gap-2">
-                    {cards.map((c: Card, idx: number) => (
-                      <CardView key={idx} card={c} size="md" />
-                    ))}
-                  </div>
-                  {userGuess !== null && (
-                    <div className="text-xs font-bold text-indigo-500">{handName}</div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => handleGuess('tie')}
-            className="w-full py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 font-extrabold text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            🤝 เสมอ / แบ่งกองกลาง (Split Pot)
-          </button>
-
-          {userGuess !== null && (
-            <div
-              className={[
-                'p-3.5 rounded-xl border text-xs sm:text-sm font-semibold text-center',
-                userGuess === round.winner
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300',
-              ].join(' ')}
-            >
-              {userGuess === round.winner ? '✅ ตอบถูกต้อง! ' : '❌ ยังไม่ถูกครับ! '}
-              เฉลย:{' '}
-              {round.winner === 'tie'
-                ? `เสมอกัน (${round.nameA})`
-                : `ฝั่ง ${round.winner} ชนะด้วย "${round.winner === 'A' ? round.nameA : round.nameB}" (อีกฝั่งได้ "${round.winner === 'A' ? round.nameB : round.nameA}")`}
-            </div>
-          )}
-        </div>
-      )}
+      {tab === 'who_wins' && <WhoWinsDrill />}
 
       {tab === 'range_13x13' && <RangeChart13x13 />}
 
