@@ -8,6 +8,7 @@ import {
   Sparkles,
   BookOpen,
   Shield,
+  Users,
 } from 'lucide-react';
 import type { Card, GameVariant } from '../types/poker';
 import {
@@ -26,6 +27,8 @@ import { CoachBanner } from '../components/coach/CoachBanner';
 import { EquityMeter } from '../components/coach/EquityMeter';
 import { LiveActionFeed } from '../components/coach/LiveActionFeed';
 import { HoverTooltip } from '../components/common/HoverTooltip';
+import { useRosterStore, type RosterBot } from '../store/useRosterStore';
+import { PlayerRosterModal } from '../components/common/PlayerRosterModal';
 import { RangeChart13x13 } from '../components/pro-tools/RangeChart13x13';
 import { RoguelikePerkModal, type PerkChoiceItem } from '../components/pro-tools/RoguelikePerkModal';
 import { HandReplayerModal } from '../components/pro-tools/HandReplayerModal';
@@ -54,18 +57,10 @@ export const SimulatorPage: React.FC = () => {
   const [replayerOpen, setReplayerOpen] = useState<boolean>(false);
   const [leakModalOpen, setLeakModalOpen] = useState<boolean>(false);
   const [showSideRange, setShowSideRange] = useState<boolean>(false);
+  const [subNoticeTH, setSubNoticeTH] = useState<string | null>(null);
 
+  const { heroProfile, rostersByLevel, openRosterModal, drawRandomBots } = useRosterStore();
   const rawPlayers = Array.isArray(game.players) ? (game.players as Record<string, unknown>[]) : [];
-
-  useEffect(() => {
-    if (rawPlayers.length === 0 && typeof game.initTable === 'function') {
-      (game.initTable as (cfg: Record<string, unknown>) => void)({
-        variant: 'cash',
-        botLevel: 3,
-        numPlayers: 6,
-      });
-    }
-  }, [rawPlayers.length, game.initTable]);
 
   const variant = ((game.variant as GameVariant | undefined) ?? selectedVariant) as GameVariant;
   const street = String(game.street ?? 'preflop');
@@ -129,10 +124,23 @@ export const SimulatorPage: React.FC = () => {
       }))
     : [];
 
-  const players: SeatDisplayData[] = rawPlayers.map((p: Record<string, unknown>, idx: number) => ({
-    seatIndex: Number(p.seatIndex ?? idx),
-    name: String(p.name ?? (idx === 0 ? 'Hero (คุณ)' : `Bot ${idx}`)),
-    isHero: Boolean(p.isHero ?? idx === 0),
+  const levelPool = rostersByLevel[selectedBotLevel] ?? [];
+  const players: SeatDisplayData[] = rawPlayers.map((p: Record<string, unknown>, idx: number) => {
+    const isHeroSeat = Boolean(p.isHero ?? idx === 0);
+    const rawName = String(p.name ?? (isHeroSeat ? heroProfile.name : `Bot ${idx}`));
+    const matchedBot = !isHeroSeat
+      ? levelPool.find((b: RosterBot) => b.id === p.rosterId || b.name === rawName)
+      : undefined;
+    return {
+      seatIndex: Number(p.seatIndex ?? idx),
+      name: isHeroSeat ? heroProfile.name : rawName,
+      emoji: isHeroSeat
+        ? heroProfile.emoji
+        : typeof p.emoji === 'string'
+        ? p.emoji
+        : matchedBot?.emoji,
+      rosterId: typeof p.rosterId === 'string' ? p.rosterId : matchedBot?.id,
+      isHero: isHeroSeat,
     stack: Number(p.stack ?? 0),
     betThisStreet: Number(p.betThisStreet ?? p.currentBet ?? 0),
     holeCards: Array.isArray(p.holeCards)
@@ -151,8 +159,9 @@ export const SimulatorPage: React.FC = () => {
     revealedCardIndices: Array.isArray(p.revealedCardIndices)
       ? (p.revealedCardIndices as number[])
       : [],
-    handSummaryTH: typeof p.handSummaryTH === 'string' ? p.handSummaryTH : undefined,
-  }));
+      handSummaryTH: typeof p.handSummaryTH === 'string' ? p.handSummaryTH : undefined,
+    };
+  });
 
   const hero = players.find((p: SeatDisplayData) => p.isHero) ?? players[0];
   const isIdle = street.toLowerCase() === 'idle';
@@ -216,6 +225,7 @@ export const SimulatorPage: React.FC = () => {
     setSelectedVariant(nextVariant);
     setSelectedBotLevel(nextLvl);
     setSeatCount(nextSeats);
+    setSubNoticeTH(null);
 
     if (typeof game.initTable === 'function') {
       (game.initTable as (cfg: Record<string, unknown>) => void)({
@@ -244,12 +254,13 @@ export const SimulatorPage: React.FC = () => {
         ? (st.players as Array<Record<string, unknown>>)
         : [];
 
-      if (currentList.length > nextSeats) {
-        const heroObj =
+      if (currentList.length > 0) {
+        const heroTemplate =
           currentList.find((p, i) => Boolean(p.isHero ?? i === 0)) ?? currentList[0];
-        const botObjs = currentList
-          .filter((p) => p !== heroObj)
-          .slice(0, Math.max(1, nextSeats - 1));
+        const botTemplates = currentList.filter((p) => p !== heroTemplate);
+        const neededBots = Math.max(1, nextSeats - 1);
+        const pickedRoster = useRosterStore.getState().pickBotsForTable(nextLvl, neededBots);
+        const currentHero = useRosterStore.getState().heroProfile;
 
         const posLabels =
           nextSeats === 2
@@ -258,31 +269,50 @@ export const SimulatorPage: React.FC = () => {
             ? ['BTN', 'SB', 'BB', 'UTG']
             : ['BTN', 'SB', 'BB', 'UTG', 'MP', 'CO'];
 
-        const trimmed = [heroObj, ...botObjs].map((p, idx) => ({
-          ...p,
-          seatIndex: idx,
-          position: posLabels[idx] ?? 'MP',
-          positionLabel: posLabels[idx] ?? 'MP',
-        }));
+        const customHero = {
+          ...heroTemplate,
+          seatIndex: 0,
+          name: currentHero.name,
+          emoji: currentHero.emoji,
+          position: posLabels[0],
+          positionLabel: posLabels[0],
+        };
+
+        const customBots = pickedRoster.map((rb: RosterBot, idx: number) => {
+          const baseBot = botTemplates[idx % Math.max(1, botTemplates.length)] ?? heroTemplate;
+          const seatIdx = idx + 1;
+          return {
+            ...baseBot,
+            isHero: false,
+            seatIndex: seatIdx,
+            rosterId: rb.id,
+            name: rb.name,
+            emoji: rb.emoji,
+            persona: rb.persona,
+            level: nextLvl,
+            position: posLabels[seatIdx] ?? 'MP',
+            positionLabel: posLabels[seatIdx] ?? 'MP',
+          };
+        });
 
         storeApi.setState({
-          players: trimmed,
+          players: [customHero, ...customBots],
           dealerSeat: 0,
           street: 'idle',
           pot: 0,
           boardCards: [],
-          statusBannerTH: `ตั้งค่าโต๊ะ ${nextSeats} คนเรียบร้อย!`,
+          statusBannerTH: `สุ่มผู้เล่นกลุ่ม Lv.${nextLvl} ลงโต๊ะ (${nextSeats} คน) พร้อมเล่น!`,
         });
-
-        const fresh = storeApi.getState();
-        const dealFn =
-          fresh.dealNewHand ?? fresh.startNewHand ?? fresh.dealHand ?? fresh.nextHand;
-        if (typeof dealFn === 'function') {
-          (dealFn as () => void)();
-        }
       }
     }
   };
+
+  useEffect(() => {
+    if (rawPlayers.length === 0) {
+      handleApplyTableConfig('cash', 3, 6);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawPlayers.length]);
 
   const handleHeroAction = (act: PlayerActionKind, raiseTo?: number) => {
     const storeApi = useGameStore as unknown as {
@@ -469,6 +499,19 @@ export const SimulatorPage: React.FC = () => {
               <option value={6}>6-Max (6 คน)</option>
             </select>
           </HoverTooltip>
+
+          <HoverTooltip
+            title="จัดการโปรไฟล์คุณ & รายชื่อผู้เล่น Lv.1–10"
+            desc="ตั้งชื่อภาษาไทย เปลี่ยน Emoji ประจำตัวคุณ และดู/แก้ไขเพื่อนร่วมก๊วนทั้ง 10 คนในแต่ละเลเวล"
+          >
+            <button
+              type="button"
+              onClick={() => openRosterModal(selectedBotLevel)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600 hover:text-white text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-extrabold transition"
+            >
+              <Users className="w-3.5 h-3.5" /> แก๊งผู้เล่น
+            </button>
+          </HoverTooltip>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -581,11 +624,70 @@ export const SimulatorPage: React.FC = () => {
             revealedSeats={choreo.revealedSeats}
           />
 
+          {subNoticeTH && (
+            <div className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-extrabold text-center">
+              {subNoticeTH}
+            </div>
+          )}
+
           {needsDeal ? (
             <div className="shrink-0 flex flex-wrap items-center justify-center gap-3 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow">
               <button
                 type="button"
                 onClick={() => {
+                  const storeApi = useGameStore as unknown as {
+                    getState?: () => Record<string, unknown>;
+                    setState?: (patch: Record<string, unknown>) => void;
+                  };
+
+                  if (!isRoguelike && storeApi.getState && storeApi.setState) {
+                    const st = storeApi.getState();
+                    const pList = Array.isArray(st.players)
+                      ? (st.players as Array<Record<string, unknown>>)
+                      : [];
+                    const seatedIds = pList
+                      .map((x) => String(x.rosterId ?? ''))
+                      .filter(Boolean);
+                    const subLogs: string[] = [];
+
+                    const refreshedPlayers = pList.map((p, idx) => {
+                      const isHeroP = Boolean(p.isHero ?? idx === 0);
+                      if (isHeroP) {
+                        return { ...p, name: heroProfile.name, emoji: heroProfile.emoji };
+                      }
+                      if (Number(p.stack ?? 0) <= 0) {
+                        const [subBot] = drawRandomBots(selectedBotLevel, 1, seatedIds);
+                        if (subBot) {
+                          seatedIds.push(subBot.id);
+                          subLogs.push(
+                            `🔄 ${String(p.emoji ?? '')} ${String(p.name)} ชิปหมดตกรอบ — ${subBot.emoji} ${subBot.name} (Lv.${selectedBotLevel}) เข้ามานั่งแทนพร้อม 100 BB!`
+                          );
+                          return {
+                            ...p,
+                            rosterId: subBot.id,
+                            name: subBot.name,
+                            emoji: subBot.emoji,
+                            persona: subBot.persona,
+                            stack: bigBlind * 100,
+                            folded: false,
+                            isFolded: false,
+                            allIn: false,
+                            isAllIn: false,
+                            betThisStreet: 0,
+                            currentBet: 0,
+                            lastActionLabel: '',
+                          };
+                        }
+                      }
+                      return p;
+                    });
+
+                    storeApi.setState({ players: refreshedPlayers });
+                    setSubNoticeTH(subLogs.length > 0 ? subLogs.join(' • ') : null);
+                  } else {
+                    setSubNoticeTH(null);
+                  }
+
                   const dealFn =
                     game.dealNewHand ??
                     game.startNewHand ??
@@ -701,6 +803,13 @@ export const SimulatorPage: React.FC = () => {
       <HandReplayerModal isOpen={replayerOpen} onClose={() => setReplayerOpen(false)} />
 
       <AILeakReviewerModal isOpen={leakModalOpen} onClose={() => setLeakModalOpen(false)} />
+
+      <PlayerRosterModal
+        seatCount={seatCount}
+        onApplyToTable={(lv: number) =>
+          handleApplyTableConfig(selectedVariant, lv, seatCount)
+        }
+      />
     </div>
   );
 };

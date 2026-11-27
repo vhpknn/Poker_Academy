@@ -9,6 +9,8 @@ import { useSettingsStore } from '../../store/useSettingsStore';
 export interface SeatDisplayData {
   seatIndex: number;
   name: string;
+  emoji?: string;
+  rosterId?: string;
   isHero: boolean;
   stack: number;
   betThisStreet?: number;
@@ -180,7 +182,9 @@ export const PlayerSeat: React.FC<PlayerSeatProps> = ({
         )}
 
         <div className="flex items-center justify-center gap-1 text-xs font-bold truncate">
-          {player.isHero ? (
+          {player.emoji ? (
+            <span className="text-sm leading-none shrink-0">{player.emoji}</span>
+          ) : player.isHero ? (
             <User className="w-3 h-3 text-emerald-400 shrink-0" />
           ) : (
             <Bot className="w-3 h-3 text-indigo-400 shrink-0" />

@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { useRosterStore } from '../../store/useRosterStore';
 
 export interface QuickSettingsDrawerProps {
   isOpen: boolean;
@@ -318,6 +319,32 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({ isOpen
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          <div className="p-3 rounded-2xl border border-indigo-500/40 bg-indigo-500/10 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xl leading-none shrink-0">
+                {useRosterStore.getState().heroProfile.emoji}
+              </span>
+              <div className="truncate">
+                <div className="font-extrabold truncate">
+                  {useRosterStore.getState().heroProfile.name}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  โปรไฟล์ของคุณ & รายชื่อบอท Lv.1–10
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                useRosterStore.getState().openRosterModal();
+              }}
+              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold shrink-0 shadow"
+            >
+              🎭 ตั้งค่าผู้เล่น
+            </button>
+          </div>
+
           <div className="space-y-1.5">
             {assistRows.map((row) => {
               const primaryKey = row.keys[0];
