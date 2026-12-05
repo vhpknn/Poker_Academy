@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useRosterStore } from './useRosterStore';
+import { hashPassword, isHashingSupported, safeEqual, verifyPassword } from '../core/passwordHash';
 
 export interface UserAccount {
   username: string;
-  password: string;
+  passwordHash?: string;
+  /** ของเดิม (ข้อความธรรมดา) จะถูกลบเมื่อล็อกอินสำเร็จครั้งถัดไป */
+  password?: string;
   emoji: string;
   createdAt: number;
 }
@@ -64,15 +67,14 @@ export interface UserJournalStoreState {
   openModal: (tab?: 'stats' | 'auth') => void;
   closeModal: () => void;
 
-  signUp: (username: string, password: string, emoji?: string) => { ok: boolean; msg: string };
-  signIn: (username: string, password: string) => { ok: boolean; msg: string };
-  signOut: () => void;
+  signUp: (username: string, password: string, emoji?: string) => Promise<{ ok: boolean; msg: string }>;
+  signIn: (username: string, password: string) => Promise<{ ok: boolean; msg: string }>;  signOut: () => void;
 
   recordHand: (entry: Omit<HandJournalEntry, 'id' | 'timestamp'>) => string;
   updateHandNote: (handId: string, note: string) => void;
   deleteHandEntry: (handId: string) => void;
   clearUserHistory: () => void;
-  verifyCurrentUserPassword: (password: string) => boolean;
+  verifyCurrentUserPassword: (password: string) => Promise<boolean>;
   importJournalData: (rawJson: unknown) => { ok: boolean; msg: string };
 
   setLevelNote: (modeKey: string, note: string) => void;
@@ -88,6 +90,14 @@ export interface UserJournalStoreState {
   resetTowerDraft: () => void;
   updateTowerRunNote: (runId: string, note: string) => void;
   deleteTowerRun: (runId: string) => void;
+}
+
+async function checkAccountPassword(acc: UserAccount, password: string): Promise<boolean> {
+  if (acc.passwordHash) {
+    if (!isHashingSupported()) return false;
+    return verifyPassword(password, acc.passwordHash);
+  }
+  return typeof acc.password === 'string' && safeEqual(acc.password, password);
 }
 
 function getActiveKey(currentUser: string | null): string {
@@ -116,7 +126,7 @@ export const useUserJournalStore = create<UserJournalStoreState>()(
 
       closeModal: () => set({ isModalOpen: false }),
 
-      signUp: (username, password, emoji = '😎') => {
+      signUp: async (username, password, emoji = '😎') => {
         const cleanName = username.trim();
         if (cleanName.length < 2) {
           return { ok: false, msg: 'กรุณาตั้งชื่อผู้ใช้อย่างน้อย 2 ตัวอักษรครับ' };
@@ -132,9 +142,24 @@ export const useUserJournalStore = create<UserJournalStoreState>()(
           return { ok: false, msg: 'ชื่อผู้ใช้นี้มีอยู่แล้ว กรุณากดเข้าสู่ระบบหรือใช้ชื่ออื่นครับ' };
         }
 
+        if (!isHashingSupported()) {
+          return {
+            ok: false,
+            msg: 'เบราว์เซอร์นี้ไม่รองรับการเข้ารหัส (ต้องเปิดผ่าน http://localhost หรือ https) ครับ',
+          };
+        }
+        const passwordHash = await hashPassword(password);
+
+        const takenNow = get().accounts.some(
+          (acc: UserAccount) => acc.username.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (takenNow) {
+          return { ok: false, msg: 'ชื่อผู้ใช้นี้มีอยู่แล้ว กรุณากดเข้าสู่ระบบหรือใช้ชื่ออื่นครับ' };
+        }
+
         const newAcc: UserAccount = {
           username: cleanName,
-          password,
+          passwordHash,
           emoji: emoji || '😎',
           createdAt: Date.now(),
         };
@@ -153,16 +178,40 @@ export const useUserJournalStore = create<UserJournalStoreState>()(
         return { ok: true, msg: `สมัครสมาชิกสำเร็จ! ยินดีต้อนรับคุณ ${cleanName}` };
       },
 
-      signIn: (username, password) => {
+      signIn: async (username, password) => {
         const cleanName = username.trim();
-        const matched = get().accounts.find(
-          (acc: UserAccount) =>
-            acc.username.toLowerCase() === cleanName.toLowerCase() &&
-            acc.password === password
+        const found = get().accounts.find(
+          (acc: UserAccount) => acc.username.toLowerCase() === cleanName.toLowerCase()
         );
 
-        if (!matched) {
+        if (found && found.passwordHash && !isHashingSupported()) {
+          return {
+            ok: false,
+            msg: 'เบราว์เซอร์นี้ตรวจรหัสผ่านไม่ได้ (ต้องเปิดผ่าน http://localhost หรือ https) ครับ',
+          };
+        }
+
+        const passwordOk = found ? await checkAccountPassword(found, password) : false;
+        if (!found || !passwordOk) {
           return { ok: false, msg: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้องครับ' };
+        }
+
+        const matched: UserAccount = found;
+
+        // Migrate บัญชีเก่า: เปลี่ยนรหัสข้อความธรรมดาเป็น hash หลังล็อกอินสำเร็จ
+        if (!matched.passwordHash && isHashingSupported()) {
+          try {
+            const upgradedHash = await hashPassword(password);
+            set((state) => ({
+              accounts: state.accounts.map((a: UserAccount) =>
+                a.username === matched.username
+                  ? { ...a, passwordHash: upgradedHash, password: undefined }
+                  : a
+              ),
+            }));
+          } catch {
+            // ถ้า hash ไม่สำเร็จ ยังล็อกอินได้ตามเดิม และลองใหม่รอบหน้า
+          }
         }
 
         set({ currentUser: matched.username, modalTab: 'stats' });
@@ -246,14 +295,14 @@ export const useUserJournalStore = create<UserJournalStoreState>()(
         }));
       },
 
-      verifyCurrentUserPassword: (password) => {
+     verifyCurrentUserPassword: async (password) => {
         const curr = get().currentUser;
         if (!curr) return true;
         const acc = get().accounts.find(
           (a: UserAccount) => a.username.toLowerCase() === curr.toLowerCase()
         );
         if (!acc) return false;
-        return acc.password === password;
+        return checkAccountPassword(acc, password);
       },
 
       importJournalData: (rawJson) => {

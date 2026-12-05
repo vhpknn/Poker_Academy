@@ -127,12 +127,12 @@ export const AuthJournalModal: React.FC = () => {
   const noteScopeKey = `${filterMode}::lv${filterLevel}`;
   const currentScopeNote = userLevelNotes[noteScopeKey] ?? '';
 
-  const handleSubmitAuth = (e: React.FormEvent) => {
+  const handleSubmitAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     const res =
       authMode === 'signup'
-        ? signUp(usernameInput, passwordInput, pickedEmoji)
-        : signIn(usernameInput, passwordInput);
+        ? await signUp(usernameInput, passwordInput, pickedEmoji)
+        : await signIn(usernameInput, passwordInput);
     setAuthNotice(res);
     if (res.ok) {
       setUsernameInput('');
@@ -181,9 +181,9 @@ export const AuthJournalModal: React.FC = () => {
     reader.readAsText(file);
   };
 
-  const handleConfirmClearHistory = (e: React.FormEvent) => {
+  const handleConfirmClearHistory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentUser && !verifyCurrentUserPassword(confirmPwdInput)) {
+    if (currentUser && !(await verifyCurrentUserPassword(confirmPwdInput))) {
       setIoNotice({
         ok: false,
         msg: 'รหัสผ่านไม่ถูกต้อง! ระบบยกเลิกการล้างประวัติเพื่อความปลอดภัยครับ',
